@@ -6,7 +6,7 @@ WORKDIR /app
 COPY requirements.txt .
 # Versões e hashes travados: o que roda na VPS é exatamente o que foi testado.
 RUN pip install --no-deps --require-hashes -r requirements.txt
-COPY app.py config.py evolution.py loja.py mensagem.py painel_html.py ./
+COPY app.py config.py convites.py evolution.py loja.py mensagem.py painel_html.py ./
 
 RUN useradd --uid 10001 --create-home canal && mkdir -p /data && chown canal:canal /data
 USER canal
