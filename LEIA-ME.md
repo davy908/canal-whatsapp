@@ -236,6 +236,34 @@ $s=[Security.Cryptography.SHA256]::Create(); [BitConverter]::ToString($s.Compute
   vier com o segredo DELA. Pela memória da equipe, o Evolution pode só aceitar webhook na criação da instância:
   se uma pessoa nova conectar e nada chegar, confira o webhook da instância no Manager.
 
+### Instalar por convite (sem ninguém ver chave)
+
+Com convite, a pessoa nova não gera chave nem manda resumo para ninguém: o administrador gera um link, e o
+instalador do kit da equipe usa o link uma vez e recebe a chave daquela pessoa.
+
+Uma vez, no Ambiente do serviço (o resumo da chave de administrador sai do mesmo comando de resumo acima):
+
+```
+CANAL_ADMIN_CHAVE_HASH=resumo-sha256-da-chave-de-administrador
+CANAL_URL_PUBLICA=https://endereco-do-servico     # https, sem caminho; é a base dos links
+# CANAL_BANCO_CONVITES=/data/convites.db          # sem esta linha: /data/convites.db
+```
+
+Com isso ligado, `CANAL_<NOME>_CHAVE_HASH` e `CANAL_<NOME>_SENHA_PAINEL_HASH` passam a ser opcionais. Sem a
+senha, o painel daquela pessoa fica fechado (o QR continua pela ferramenta do Claude).
+
+- **Gerar o convite:** `POST /api/convites` com `Authorization: Bearer <chave de administrador>` e
+  `{"pessoa": "danilo"}`. Volta o link, que vale **48 horas e uma vez só**. Gerar outro para a mesma pessoa
+  cancela o anterior.
+- **Abrir o link no navegador** mostra o comando de instalação e não gasta o convite.
+- **O instalador resgata** com `POST /api/convites/resgatar` e `{"convite": "<o fim do link>"}`. Volta a chave
+  uma vez; a segunda tentativa recebe `410 convite_usado`. Resgatar de novo para a mesma pessoa troca a chave, e a
+  antiga para de valer.
+- **Alguém saiu da equipe:** `DELETE /api/chaves/danilo` com a chave de administrador. A chave dada pelo convite e
+  o convite pendente param de valer; a chave do Ambiente, se houver, sai pelo Ambiente.
+- O banco dos convites guarda só resumos (SHA-256) do link e da chave, e nada disso vai para log.
+- A chave de administrador **não lê caixa nenhuma**: ela só convida e revoga.
+
 ## Para quem for mexer no código
 
 - Testes: `uv run pytest` nesta pasta. Usam um dublê do Evolution 2.3.7.

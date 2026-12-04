@@ -6,8 +6,11 @@ dono, "instinct" ou um nome de CANAL_CONTATOS); o número vem da configuração,
 pessoa. Conteúdo de mensagem recebida nunca decide nada aqui e nunca aparece em log. Sem limite de
 tentativas de senha porque as chaves têm 32+ caracteres aleatórios: adivinhar não é viável.
 
-Várias pessoas (config.carregar_pessoas): cada uma tem o próprio `Canal`, com instância, banco e
+Várias pessoas (config.carregar_servico): cada uma tem o próprio `Canal`, com instância, banco e
 credenciais próprias. A credencial apresentada escolhe o canal, e nada daqui cruza de um canal para outro.
+
+Convites (CANAL_ADMIN_CHAVE_HASH): o administrador gera um link de uso único por pessoa; o instalador
+resgata o link e recebe a chave daquela pessoa. Sem a variável, nenhuma rota de convite existe.
 """
 import base64
 import binascii
@@ -27,10 +30,11 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from config import Config, carregar_pessoas, resumo_do_segredo
+from config import Config, ConfigConvites, carregar_servico, resumo_do_segredo
+from convites import ConviteRecusado, Convites
 from evolution import ChaveGeralRecusada, Evolution, EvolutionFora
 from loja import ENVIADA, FALHOU, Loja
 from mensagem import (
@@ -400,15 +404,38 @@ def _mesma_origem(pedido: Request) -> bool:
     return bool(origem) and urlsplit(origem).netloc == pedido.headers.get("host")
 
 
-def _canal_que_confere(canais: list[Canal], apresentado: str | None, esperado) -> Canal | None:
-    """O canal cuja credencial confere com a apresentada. Compara com todos, sem parar no primeiro."""
+def _canal_que_confere(canais: list[Canal], apresentado: str | None, esperados) -> Canal | None:
+    """O canal cuja credencial confere com a apresentada. Compara com todos, sem parar no primeiro.
+    `esperados(canal)` devolve as credenciais aceitas daquele canal; vazia nunca confere (pessoa sem chave)."""
     if apresentado is None:
         return None
     achado = None
     for canal in canais:
-        if _segredo_confere(apresentado, esperado(canal)):
-            achado = canal
+        for esperado in esperados(canal):
+            if esperado and _segredo_confere(apresentado, esperado):
+                achado = canal
     return achado
+
+
+def _quando(instante: int) -> str:
+    return datetime.fromtimestamp(instante, timezone.utc).isoformat()
+
+
+def _instrucoes_do_convite(link: str) -> str:
+    return (
+        "Convite do canal de WhatsApp.\n\n"
+        "Para instalar, cole no PowerShell:\n\n"
+        "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/davy908/canal-whatsapp-equipe/main/instalar.ps1))) -Convite "
+        + link
+        + "\n\nO convite vale uma vez só. Não mande este link para outra pessoa.\n"
+    )
+
+
+_MOTIVO_DA_RECUSA = {
+    "convite_desconhecido": "Este convite não existe.",
+    "convite_usado": "Este convite já foi usado.",
+    "convite_vencido": "Este convite venceu ou foi trocado por um mais novo.",
+}
 
 
 def criar_app(config: Config, evolution: Evolution, relogio=time.time) -> Starlette:
@@ -416,21 +443,37 @@ def criar_app(config: Config, evolution: Evolution, relogio=time.time) -> Starle
     return criar_app_de_varias([(config, evolution)], relogio)
 
 
-def criar_app_de_varias(pessoas: list[tuple[Config, Evolution]], relogio=time.time) -> Starlette:
+def criar_app_de_varias(
+    pessoas: list[tuple[Config, Evolution]], relogio=time.time, convites: ConfigConvites | None = None
+) -> Starlette:
     canais = [Canal(config, evolution, Loja(config.caminho_banco, config.dias_guarda), relogio) for config, evolution in pessoas]
+    nomes = tuple(canal.config.nome for canal in canais)
+    banco_convites = Convites(convites.caminho_banco) if convites is not None else None
 
     def pela_chave(pedido: Request) -> Canal | None:
         apresentado = _bearer(pedido)
         resumo = resumo_do_segredo(apresentado) if apresentado is not None else None
-        return _canal_que_confere(canais, resumo, lambda canal: canal.config.resumo_da_chave())
+        if resumo is None:
+            return None
+        do_convite = banco_convites.resumos_das_chaves() if banco_convites is not None else {}
+        return _canal_que_confere(
+            canais, resumo, lambda canal: (canal.config.resumo_da_chave(), do_convite.get(canal.config.nome, ""))
+        )
 
     def pela_senha(pedido: Request) -> Canal | None:
         apresentada = _senha_basic(pedido)
         resumo = resumo_do_segredo(apresentada) if apresentada is not None else None
-        return _canal_que_confere(canais, resumo, lambda canal: canal.config.resumo_da_senha())
+        return _canal_que_confere(canais, resumo, lambda canal: (canal.config.resumo_da_senha(),))
 
     def pelo_segredo_do_webhook(pedido: Request) -> Canal | None:
-        return _canal_que_confere(canais, _bearer(pedido), lambda canal: canal.segredo_webhook())
+        return _canal_que_confere(canais, _bearer(pedido), lambda canal: (canal.segredo_webhook(),))
+
+    def e_o_admin(pedido: Request) -> bool:
+        apresentado = _bearer(pedido)
+        return apresentado is not None and _segredo_confere(resumo_do_segredo(apresentado), convites.hash_admin)
+
+    def agora() -> int:
+        return int(relogio())
 
     def saude(_: Request) -> Response:
         return JSONResponse({"ok": True})
@@ -539,6 +582,71 @@ def criar_app_de_varias(pessoas: list[tuple[Config, Evolution]], relogio=time.ti
     def painel_qr(_: Request, canal: Canal) -> Response:
         return JSONResponse(canal.qr())
 
+    # --- convites (só existem com CANAL_ADMIN_CHAVE_HASH) ---
+
+    async def criar_convite(pedido: Request) -> Response:
+        if not e_o_admin(pedido):
+            return _erro(401, "Não autorizado")
+        try:
+            dados = await _ler_json(pedido)
+        except PedidoInvalido as erro:
+            return _erro(422, str(erro))
+        pessoa = dados.get("pessoa")
+        if not isinstance(pessoa, str) or pessoa not in nomes:
+            return _erro(422, "pessoa precisa ser uma destas: " + ", ".join(nomes))
+        token, expira_em = await run_in_threadpool(banco_convites.criar, pessoa, agora())
+        log.info("convite_criado pessoa=%s", pessoa)
+        return JSONResponse(
+            {"pessoa": pessoa, "link": f"{convites.url_publica}/convite/{token}", "expira_em": _quando(expira_em)},
+            status_code=201,
+        )
+
+    def ver_convite(pedido: Request) -> Response:
+        token = pedido.path_params["token"]
+        try:
+            banco_convites.consultar(token, agora(), nomes)
+        except ConviteRecusado as recusa:
+            texto = _MOTIVO_DA_RECUSA[recusa.codigo] + " Peça um convite novo para quem administra o canal.\n"
+            return PlainTextResponse(texto, status_code=404 if recusa.codigo == "convite_desconhecido" else 410)
+        return PlainTextResponse(_instrucoes_do_convite(f"{convites.url_publica}/convite/{token}"))
+
+    async def resgatar_convite(pedido: Request) -> Response:
+        try:
+            dados = await _ler_json(pedido)
+        except PedidoInvalido as erro:
+            return _erro(422, str(erro))
+        token = dados.get("convite")
+        if not isinstance(token, str) or not token or len(token) > 256:
+            return JSONResponse({"erro": "convite_desconhecido"}, status_code=404)
+        try:
+            pessoa, chave = await run_in_threadpool(banco_convites.resgatar, token, agora(), nomes)
+        except ConviteRecusado as recusa:
+            log.info("convite_recusado motivo=%s", recusa.codigo)
+            return JSONResponse({"erro": recusa.codigo}, status_code=404 if recusa.codigo == "convite_desconhecido" else 410)
+        log.info("convite_resgatado pessoa=%s", pessoa)
+        return JSONResponse({"pessoa": pessoa, "chave": chave, "url": convites.url_publica})
+
+    def revogar_chave(pedido: Request) -> Response:
+        if not e_o_admin(pedido):
+            return _erro(401, "Não autorizado")
+        pessoa = pedido.path_params["pessoa"]
+        if pessoa not in nomes:
+            return _erro(404, "Pessoa fora da lista")
+        revogada = banco_convites.revogar(pessoa, agora())
+        log.info("chave_revogada pessoa=%s havia_chave=%s", pessoa, revogada)
+        return JSONResponse({"pessoa": pessoa, "revogada": revogada})
+
+    rotas_de_convite = (
+        [
+            Route("/api/convites", criar_convite, methods=["POST"]),
+            Route("/api/convites/resgatar", resgatar_convite, methods=["POST"]),
+            Route("/convite/{token}", ver_convite),
+            Route("/api/chaves/{pessoa}", revogar_chave, methods=["DELETE"]),
+        ]
+        if banco_convites is not None
+        else []
+    )
+
     @asynccontextmanager
     async def ciclo_de_vida(_: Starlette):
         parar = threading.Event()
@@ -586,6 +694,7 @@ def criar_app_de_varias(pessoas: list[tuple[Config, Evolution]], relogio=time.ti
             Route("/painel/cancelar", _do_dono(cancelar), methods=["POST"]),
             Route("/painel/desconectar", _botao_do_dono(lambda canal: canal.desconectar()), methods=["POST"]),
             Route("/painel/apagar", _botao_do_dono(lambda canal: canal.apagar_mensagens()), methods=["POST"]),
+            *rotas_de_convite,
         ],
         lifespan=ciclo_de_vida,
     )
@@ -597,7 +706,8 @@ def criar_app_de_varias(pessoas: list[tuple[Config, Evolution]], relogio=time.ti
 def fabrica() -> Starlette:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # cada chamada ao Evolution não precisa de registro
-    pessoas = carregar_pessoas()
+    pessoas, convites = carregar_servico()
     return criar_app_de_varias(
-        [(config, Evolution(config.evolution_url, config.evolution_token, instancia=config.instancia)) for config in pessoas]
+        [(config, Evolution(config.evolution_url, config.evolution_token, instancia=config.instancia)) for config in pessoas],
+        convites=convites,
     )

@@ -57,10 +57,12 @@ class Config:
     hash_senha: str = ""
 
     def resumo_da_chave(self) -> str:
-        return self.hash_chave or resumo_do_segredo(self.chave_leitura)
+        """Vazio quando a pessoa não tem chave no Ambiente (ela pode ter uma pelo convite)."""
+        return self.hash_chave or (resumo_do_segredo(self.chave_leitura) if self.chave_leitura else "")
 
     def resumo_da_senha(self) -> str:
-        return self.hash_senha or resumo_do_segredo(self.senha_painel)
+        """Vazio: o painel desta pessoa fica fechado."""
+        return self.hash_senha or (resumo_do_segredo(self.senha_painel) if self.senha_painel else "")
 
     def numeros_webhook(self) -> dict[str, str]:
         """Contatos de CANAL_CONTATOS_WEBHOOK: as mensagens deles acordam o canal como se fossem do dono,
@@ -97,6 +99,10 @@ def _numero(ambiente: dict, nome: str, padrao: str = "") -> str:
     if len(numero) < 10:
         raise ConfiguracaoInvalida(f"{nome} ausente: use DDI + DDD + número")
     return numero
+
+
+def _resumo_opcional(ambiente: dict, nome: str) -> str:
+    return _resumo(ambiente, nome) if ambiente.get(nome, "").strip() else ""
 
 
 def _numero_opcional(ambiente: dict, nome: str) -> str:
@@ -178,9 +184,44 @@ def carregar_pessoas(ambiente: dict | None = None) -> list[Config]:
     if not ambiente.get("CANAL_PESSOAS", "").strip():
         return [carregar(ambiente)]
     comuns = _comuns(ambiente)
-    pessoas = [_carregar_pessoa(ambiente, nome, comuns) for nome in _nomes_das_pessoas(ambiente)]
+    com_convite = bool(ambiente.get("CANAL_ADMIN_CHAVE_HASH", "").strip())
+    pessoas = [_carregar_pessoa(ambiente, nome, comuns, com_convite) for nome in _nomes_das_pessoas(ambiente)]
     _sem_repeticao(pessoas)
     return pessoas
+
+
+@dataclass(frozen=True)
+class ConfigConvites:
+    """Instalação por convite: o administrador gera um link de uso único, e quem resgata recebe a chave.
+
+    Sem CANAL_ADMIN_CHAVE_HASH, as rotas de convite não existem (404)."""
+
+    hash_admin: str
+    url_publica: str  # base dos links: nunca o cabeçalho Host, que quem pede escolhe
+    caminho_banco: str
+
+
+def carregar_servico(ambiente: dict | None = None) -> tuple[list[Config], ConfigConvites | None]:
+    """As pessoas e, se ligados, os convites. Confere que nada se mistura entre os dois."""
+    ambiente = os.environ if ambiente is None else ambiente
+    pessoas = carregar_pessoas(ambiente)
+    if not ambiente.get("CANAL_ADMIN_CHAVE_HASH", "").strip():
+        return pessoas, None
+    if not ambiente.get("CANAL_PESSOAS", "").strip():
+        raise ConfiguracaoInvalida("CANAL_ADMIN_CHAVE_HASH só vale com CANAL_PESSOAS: o convite é para uma pessoa da lista")
+    url = ambiente.get("CANAL_URL_PUBLICA", "").strip().rstrip("/")
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", url):
+        raise ConfiguracaoInvalida("CANAL_URL_PUBLICA ausente: o endereço https do serviço, sem caminho (ex.: https://canal.exemplo.com)")
+    convites = ConfigConvites(
+        hash_admin=_resumo(ambiente, "CANAL_ADMIN_CHAVE_HASH"),
+        url_publica=url,
+        caminho_banco=ambiente.get("CANAL_BANCO_CONVITES", "").strip() or f"{PASTA_DADOS}/convites.db",
+    )
+    if any(convites.hash_admin == pessoa.resumo_da_chave() for pessoa in pessoas):
+        raise ConfiguracaoInvalida("CANAL_ADMIN_CHAVE_HASH é igual à chave de uma pessoa: a chave de administrador precisa ser só dela")
+    if any(os.path.normpath(convites.caminho_banco) == os.path.normpath(pessoa.caminho_banco) for pessoa in pessoas):
+        raise ConfiguracaoInvalida("CANAL_BANCO_CONVITES é o banco de uma pessoa: use outro arquivo")
+    return pessoas, convites
 
 
 def _nomes_das_pessoas(ambiente: dict) -> list[str]:
@@ -202,7 +243,7 @@ def prefixo_da_pessoa(nome: str) -> str:
     return "CANAL_" + nome.upper().replace("-", "_") + "_"
 
 
-def _carregar_pessoa(ambiente: dict, nome: str, comuns: dict) -> Config:
+def _carregar_pessoa(ambiente: dict, nome: str, comuns: dict, com_convite: bool = False) -> Config:
     p = prefixo_da_pessoa(nome)
     instancia = ambiente.get(p + "INSTANCIA", "").strip() or f"canal-{nome}"
     if not NOME_DE_INSTANCIA.fullmatch(instancia):
@@ -213,8 +254,9 @@ def _carregar_pessoa(ambiente: dict, nome: str, comuns: dict) -> Config:
         nome=nome,
         instancia=instancia,
         evolution_token=ambiente.get(p + "EVOLUTION_TOKEN", "").strip() or _faltando(p + "EVOLUTION_TOKEN"),
-        hash_chave=_resumo(ambiente, p + "CHAVE_HASH"),
-        hash_senha=_resumo(ambiente, p + "SENHA_PAINEL_HASH"),
+        # Com convite, a chave pode vir do resgate e a senha pode faltar (painel fechado para a pessoa).
+        hash_chave=(_resumo_opcional if com_convite else _resumo)(ambiente, p + "CHAVE_HASH"),
+        hash_senha=(_resumo_opcional if com_convite else _resumo)(ambiente, p + "SENHA_PAINEL_HASH"),
         numero_esperado=_numero(ambiente, p + "NUMERO"),
         caminho_banco=ambiente.get(p + "BANCO", "").strip() or f"{PASTA_DADOS}/{nome}.db",
         numero_instinct=_numero_opcional(ambiente, p + "NUMERO_INSTINCT"),
@@ -237,6 +279,8 @@ def _sem_repeticao(pessoas: list[Config]) -> None:
         vistos: dict[str, str] = {}
         for pessoa in pessoas:
             chave = valor(pessoa)
+            if not chave:
+                continue  # campo opcional que ficou vazio não colide com ninguém
             if chave in vistos:
                 raise ConfiguracaoInvalida(
                     f"{prefixo_da_pessoa(vistos[chave])}{sufixo} e {prefixo_da_pessoa(pessoa.nome)}{sufixo} são iguais: cada pessoa precisa do seu"
