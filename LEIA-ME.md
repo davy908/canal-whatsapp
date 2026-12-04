@@ -64,8 +64,9 @@ nome em `CANAL_CONTATOS_WEBHOOK`, no Ambiente do serviço. O nome precisa existi
 
 ## Envios
 
-O Claude envia por nome, nunca por número: `davy`, `instinct` e os contatos de `CANAL_CONTATOS`
-(`andre:5511999990000;lisa:5524999990000`, no Ambiente). Para os contatos, só quando você pede.
+O Claude envia por nome (`davy`, `instinct` e os contatos de `CANAL_CONTATOS`, como
+`andre:5511999990000;lisa:5524999990000`) ou para qualquer número com DDI e DDD. Para os outros, só quando
+você pede. O número não entra em log.
 
 O Claude envia na hora ou agenda para um horário (horário de Brasília). Quem envia é a VPS, então
 funciona com o computador desligado. No painel aparecem os envios, com um botão para cancelar os
@@ -165,7 +166,7 @@ Se a chave do canal vazar, rode `preparar_chaves.ps1` de novo, cole as novas no 
 - **Banimento:** o Evolution não é oficial, e o WhatsApp pode banir o número.
 - **Mensagem é conteúdo de estranho:** qualquer pessoa pode escrever um texto tentando enganar o Claude. As mensagens vêm marcadas e o serviço não age por elas, mas o Claude pode ter outras ferramentas na mesma conversa. Se ele disser que uma mensagem pede algo, é você quem decide.
 - **O que vai para o Instinct sai daqui:** o Instinct é um serviço de fora. Tudo o que o Claude manda para ele passa a estar lá.
-- **A chave do canal agora também envia:** quem tiver `CANAL_WHATSAPP_CHAVE` pode mandar mensagem, mas só para você e para o Instinct.
+- **A chave do canal também envia:** quem tiver `CANAL_WHATSAPP_CHAVE` pode mandar mensagem para qualquer número, em nome da pessoa dona da chave.
 
 ## Várias pessoas no mesmo serviço
 

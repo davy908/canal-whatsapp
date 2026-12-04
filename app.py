@@ -1,4 +1,4 @@
-"""Serviço da VPS: recebe o aviso do Evolution, guarda o mínimo, e envia só para o dono do canal, o Instinct e a lista fechada de contatos.
+"""Serviço da VPS: recebe o aviso do Evolution, guarda o mínimo, e envia para o dono, o Instinct, os contatos da lista ou qualquer número, sempre a pedido do dono.
 
 Três credenciais, três portas: o Evolution só escreve em /webhook, o Claude lê e pede envios em
 /api, e só o dono desconecta ou apaga, em /painel. O Claude escolhe o destino pelo nome (o nome do
@@ -57,6 +57,7 @@ ATRASO_MAXIMO_SEGUNDOS = 86400  # desconectado por mais de um dia: o aviso agend
 AGENDAMENTO_MAXIMO_SEGUNDOS = 366 * 86400
 
 
+_NUMERO_SOLTO = re.compile(r"\+?\d{12,15}")  # DDI + DDD + número, só dígitos (com + opcional)
 _PEDIDO = re.compile(r"\s*claude\b", re.IGNORECASE)  # o resto da conversa "Você" é anotação, não pedido
 
 
@@ -269,8 +270,12 @@ class Canal:
     def enviar(self, para: object, texto: object, enviar_em: object) -> dict:
         """Agenda o envio; sem hora (ou hora já passada), envia agora e devolve o resultado."""
         destinos = self._config.destinos_de_envio()
-        if not isinstance(para, str) or not destinos.get(para):
-            raise PedidoInvalido("para precisa ser um destes: " + ", ".join(sorted(nome for nome, numero in destinos.items() if numero)))
+        if isinstance(para, str) and _NUMERO_SOLTO.fullmatch(para.strip()):
+            # Número solto (pedido do Davy, 2026-12): o Claude pode enviar a qualquer um quando o dono manda.
+            digitos = _so_digitos(para)
+            para = next((nome for nome, numero in destinos.items() if numero and numeros_iguais(numero, digitos)), "+" + digitos)
+        elif not isinstance(para, str) or not destinos.get(para):
+            raise PedidoInvalido("para precisa ser um nome da lista (" + ", ".join(sorted(nome for nome, numero in destinos.items() if numero)) + ") ou um número com DDI e DDD")
         limpo = limpar_texto(texto, TAMANHO_MAXIMO_TEXTO)
         if not limpo or not isinstance(texto, str) or len(texto.strip()) > TAMANHO_MAXIMO_TEXTO:
             raise PedidoInvalido(f"texto vazio ou com mais de {TAMANHO_MAXIMO_TEXTO} caracteres")
@@ -302,7 +307,7 @@ class Canal:
                 return
             destinos = self._config.destinos_de_envio()
             for item in self._loja.pegar_para_enviar(agora):
-                numero = destinos.get(item["para"])
+                numero = item["para"][1:] if item["para"].startswith("+") else destinos.get(item["para"])
                 try:
                     if not numero:
                         raise EvolutionFora("destino sem número")
@@ -324,7 +329,8 @@ class Canal:
                         conversa="+" + numero,
                     )
                 )
-                log.info("envio_feito pessoa=%s id=%s para=%s", self._config.nome, item["id"], item["para"])
+                nome_no_log = "numero" if item["para"].startswith("+") else item["para"]  # número nunca vai para log
+                log.info("envio_feito pessoa=%s id=%s para=%s", self._config.nome, item["id"], nome_no_log)
 
     def agendadas(self) -> dict:
         return {"agendadas": [_agendada_para_fora(linha) for linha in self._loja.listar_agendadas()]}

@@ -72,7 +72,7 @@ class Config:
         return {self.nome: self.numero_esperado, INSTINCT: self.numero_instinct}
 
     def destinos_de_envio(self) -> dict[str, str]:
-        """Os únicos números para onde este canal envia: o dono, o Instinct e a lista fechada de
+        """Os destinos com nome: o dono, o Instinct e a lista de
         CANAL_CONTATOS (pedido do Davy, 24/nov/2026). O Claude escolhe pelo nome, nunca pelo número.
         O que o dono digita para um contato continua fora do canal: só `destinos()` decide isso."""
         return {**self.contatos, **self.destinos()}

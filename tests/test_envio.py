@@ -156,11 +156,20 @@ def test_aviso_que_chega_antes_da_resposta_do_envio_e_corrigido(cliente, evo, co
     assert m["origem"] == "claude"
 
 
-@pytest.mark.parametrize("para", ["5511977776666", "+16508702892", "outro", "", None, 1])
-def test_so_envia_para_davy_ou_instinct(cliente, evo, para):
+@pytest.mark.parametrize("para", ["outro", "", None, 1, "123", "55119777766660000000", "+55 11 97777-6666"])
+def test_recusa_destino_que_nao_e_nome_nem_numero(cliente, evo, para):
     conectar(evo)
     assert enviar(cliente, para=para, texto="oi").status_code == 422
     assert evo.enviadas == []
+
+
+@pytest.mark.parametrize("para", ["5511977776666", "+5511977776666"])
+def test_envia_para_numero_solto(cliente, evo, caplog, para):
+    conectar(evo)
+    resposta = enviar(cliente, para=para, texto="oi")
+    assert resposta.status_code == 200
+    assert [(numero, texto) for numero, texto, *_ in evo.enviadas] == [("5511977776666", "oi")]
+    assert "5511977776666" not in caplog.text
 
 
 @pytest.mark.parametrize("texto", ["", "   ", None, 5, "a" * 4001])
