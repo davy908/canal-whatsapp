@@ -78,19 +78,31 @@ def test_pedidos_de_contato_liberado_vem_com_o_nome():
     assert 'de andre (pedido): "Claude segue"' in saida
 
 
-def test_destino_e_so_um_nome_nunca_um_numero():
+def test_destino_e_nome_ou_numero_com_ddi_e_ddd():
     [ferramenta] = [f for f in ferramentas(None) if f.name == "whatsapp_enviar"]
-    assert ferramenta.input_schema["properties"]["para"]["pattern"] == r"^[a-z][a-z0-9_-]{0,29}$"
+    assert ferramenta.input_schema["properties"]["para"]["pattern"] == r"^([a-z][a-z0-9_-]{0,29}|\+?\d{12,15})$"
+    corpos = []
+
+    def resposta(pedido):
+        corpos.append(json.loads(pedido.content))
+        return httpx.Response(200, json={"id": 8, "para": "+5511977776666", "texto": "oi", "enviar_em": "2030-01-02T12:00:00+00:00", "estado": "pendente"})
+
+    chamar(cliente_com(resposta), "whatsapp_enviar", {"para": "5511977776666", "texto": "oi"})
+    assert [c["para"] for c in corpos] == ["5511977776666"]
+
+
+def test_destino_fora_do_formato_nao_chega_ao_servico():
     pedidos = []
 
     def resposta(pedido):
         pedidos.append(pedido)
         return httpx.Response(200, json={})
 
-    try:
-        chamar(cliente_com(resposta), "whatsapp_enviar", {"para": "5511977776666", "texto": "oi"})
-    except Exception:
-        pass  # recusar com erro também serve: o que importa é não chegar ao serviço
+    for para in ("11977776666", "55 11 97777-6666", "Davy", "../api"):
+        try:
+            chamar(cliente_com(resposta), "whatsapp_enviar", {"para": para, "texto": "oi"})
+        except Exception:
+            pass  # recusar com erro também serve: o que importa é não chegar ao serviço
     assert pedidos == []
 
 

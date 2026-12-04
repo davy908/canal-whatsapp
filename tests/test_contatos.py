@@ -71,13 +71,23 @@ def test_envia_para_o_contato_pelo_nome(cliente_com_contatos, evo):
     assert evo.enviadas == [(ANDRE, ".")]
 
 
-@pytest.mark.parametrize("para", ["bruno", ANDRE, "+" + ANDRE, "ANDRE"])
-def test_contato_fora_da_lista_ou_numero_e_recusado(cliente_com_contatos, evo, para):
+@pytest.mark.parametrize("para", ["bruno", "ANDRE"])
+def test_contato_fora_da_lista_e_recusado(cliente_com_contatos, evo, para):
     conectar(evo)
     resposta = enviar(cliente_com_contatos, para=para, texto="oi")
     assert resposta.status_code == 422
     assert ANDRE not in resposta.text  # o erro lista nomes, nunca números
     assert evo.enviadas == []
+
+
+@pytest.mark.parametrize("para", [ANDRE, "+" + ANDRE])
+def test_numero_de_contato_da_lista_vira_o_nome_dele(cliente_com_contatos, evo, para):
+    # Desde o envio para número solto (caa087b), o número de um contato da lista é aceito e vai como ele.
+    conectar(evo)
+    resposta = enviar(cliente_com_contatos, para=para, texto="oi")
+    assert resposta.status_code == 200
+    assert resposta.json()["para"] == "andre"
+    assert [(numero, texto) for numero, texto, *_ in evo.enviadas] == [(ANDRE, "oi")]
 
 
 def test_davy_e_instinct_continuam_funcionando(cliente_com_contatos, evo):
