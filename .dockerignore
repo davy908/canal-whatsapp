@@ -2,6 +2,7 @@
 !requirements.txt
 !app.py
 !config.py
+!convites.py
 !evolution.py
 !loja.py
 !mensagem.py
